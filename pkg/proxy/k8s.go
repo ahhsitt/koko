@@ -48,6 +48,10 @@ type KubernetesClient struct {
 	configName string
 	token      string
 	gateway    *domainGateway
+	// Allowlist restricts the client to a single pod (connection-token scope).
+	Allowlist *K8sAllowlist
+	// Restricted marks an account that only accepts pod-scoped tokens.
+	Restricted bool
 }
 
 func NewKubernetesClient(address, namespace, token string, gateway *model.Gateway) (*KubernetesClient, error) {
@@ -154,6 +158,12 @@ var (
 )
 
 func (kc *KubernetesClient) GetTreeData() (string, error) {
+	if kc.Restricted && kc.Allowlist.Empty() {
+		return "{}", fmt.Errorf("pod-scoped connection token required for this account")
+	}
+	if !kc.Allowlist.Empty() {
+		return kc.scopedTreeData()
+	}
 	env := append(os.Environ(), "KUBECONFIG="+kc.configName)
 
 	nsList, err := kc.resolveNamespaces(env)
@@ -200,6 +210,45 @@ func (kc *KubernetesClient) GetTreeData() (string, error) {
 		return "{}", err
 	}
 	return string(jsonData), nil
+}
+
+// scopedTreeData builds a tree containing only the allowed pod/container.
+func (kc *KubernetesClient) scopedTreeData() (string, error) {
+	a := kc.Allowlist
+	env := append(os.Environ(), "KUBECONFIG="+kc.configName)
+	line := fmt.Sprintf(
+		"kubectl get pod %s -n %s -o custom-columns=POD:.metadata.name,CONTAINER:.spec.containers[*].name --no-headers",
+		shellEscape(a.Pod), shellEscape(a.Namespace),
+	)
+	out, err := runCmd(env, line)
+	if err != nil {
+		return "{}", err
+	}
+	k8sTree := NewTree()
+	for _, row := range nonEmptyLines(out) {
+		fields := strings.Fields(row)
+		if len(fields) < 2 {
+			continue
+		}
+		for _, container := range strings.Split(fields[1], ",") {
+			container = strings.TrimSpace(container)
+			if container == "" || (a.Container != "" && container != a.Container) {
+				continue
+			}
+			k8sTree.InsertResource(a.Namespace, a.Pod, container)
+		}
+	}
+	namespaces := map[string]*Namespace{
+		a.Namespace: {Name: a.Namespace, Type: "namespace"},
+	}
+	for _, ns := range k8sTree.SearchNamespaces() {
+		namespaces[ns.Name] = &ns
+	}
+	data, err := json.Marshal(namespaces)
+	if err != nil {
+		return "{}", err
+	}
+	return string(data), nil
 }
 
 func (kc *KubernetesClient) Close() {

@@ -343,6 +343,12 @@ func (h *tty) handleTerminalInit(
 		Width:  connectInfo.Cols,
 		Height: connectInfo.Rows,
 	}
+	if err := h.ws.checkK8sAllowlist(namespace, pod, container); err != nil {
+		h.ws.SendMessage(&Message{
+			Type: TerminalError, RequestId: requestID, Err: err.Error(),
+		})
+		return
+	}
 	userR, userW := net.Pipe()
 	ctx, cancel := context.WithCancel(h.ws.ctx.Request.Context())
 	client := &Client{

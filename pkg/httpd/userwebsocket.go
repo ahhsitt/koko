@@ -42,6 +42,7 @@ type UserWebsocket struct {
 	wsParams *WsRequestParams
 
 	ConnectToken *model.ConnectToken
+	k8sAllowlist *proxy.K8sAllowlist
 	apiClient    *service.JMService
 	k8sClient    *proxy.KubernetesClient
 	langCode     string
@@ -61,7 +62,10 @@ func (userCon *UserWebsocket) initial() error {
 	userCon.wsParams = &wsParams
 	token := userCon.wsParams.Token
 	if token != "" {
-		connectToken, err := sshcert.GetConnectTokenInfo(userCon.apiClient, token, true)
+		var k8sOpts k8sTokenConnectOptions
+		connectToken, err := sshcert.GetConnectTokenInfo(
+			userCon.apiClient.WithResponse(&k8sOpts), token, true,
+		)
 		if err != nil {
 			logger.Error("Get connect token info failed")
 			errMsg := "Token invalid"
@@ -80,6 +84,9 @@ func (userCon *UserWebsocket) initial() error {
 			return errors.New(errMsg)
 		}
 		userCon.ConnectToken = &connectToken
+		if connectToken.Protocol == srvconn.ProtocolK8s {
+			userCon.k8sAllowlist = k8sOpts.allowlist()
+		}
 	}
 	return nil
 }
@@ -158,6 +165,8 @@ func (userCon *UserWebsocket) Run() {
 			userCon.SendErrMessage(fmt.Sprintf(lang.T("Create k8s client err: %s"), err))
 			return
 		}
+		userCon.k8sClient.Allowlist = userCon.k8sAllowlist
+		userCon.k8sClient.Restricted = restrictedK8sAccount(&userCon.ConnectToken.Account)
 	}
 
 	userCon.sendConnectMessage()
